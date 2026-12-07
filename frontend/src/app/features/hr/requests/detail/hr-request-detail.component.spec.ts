@@ -44,6 +44,54 @@ describe('Detalle RRHH: disponibilidad informativa', () => {
     return fixture;
   }
 
+  it.each(['approve', 'reject'] as const)('permite adjuntar al %s, conserva el archivo ante un error y evita doble envío', action => {
+    const fixture = render();
+    const component = fixture.componentInstance;
+    const file = new File(['datos'], 'respuesta.pdf', { type: 'application/pdf' });
+    const input = fixture.nativeElement.querySelector('.response-attachment input') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.response-filename').textContent).toContain(file.name);
+    const pending = new Subject<ApiResponse<LeaveRequest>>();
+    service[action].mockReturnValue(pending);
+    const submit = () => action === 'approve' ? component.doApprove('Respuesta') : component.doReject('Respuesta');
+    submit(); submit();
+    expect(service[action]).toHaveBeenCalledTimes(1);
+    expect(service[action]).toHaveBeenCalledWith(7, action === 'approve' ? 'Respuesta' : { observation: 'Respuesta' }, file);
+    component.removeResponseFile();
+    expect(component.responseFile()).toBe(file);
+    pending.error({ error: { errors: { response_document: ['No se pudo guardar el adjunto'] } } });
+    expect(component.approvalError()).toContain('No se pudo guardar el adjunto');
+    expect(component.responseFile()).toBe(file);
+    component.removeResponseFile();
+    expect(component.responseFile()).toBeNull();
+  });
+
+  it('rechaza formatos o tamaños inválidos y permite quitar la selección', () => {
+    const fixture = render();
+    const component = fixture.componentInstance;
+    const input = fixture.nativeElement.querySelector('.response-attachment input') as HTMLInputElement;
+    for (const file of [new File(['datos'], 'script.exe'), new File([], 'vacio.pdf')]) {
+      Object.defineProperty(input, 'files', { value: [file], configurable: true });
+      input.dispatchEvent(new Event('change'));
+      expect(component.responseFileError()).not.toBe('');
+      component.doApprove('Comentario');
+      expect(service.approve).not.toHaveBeenCalled();
+      component.removeResponseFile();
+      expect(component.responseFileError()).toBe('');
+    }
+  });
+
+  it('identifica el documento de RRHH y oculta el selector tras responder', () => {
+    service.getById.mockReturnValue(of(response({ ...request, status: 'REJECTED', documents: [
+      { id: 8, source: 'HR', original_name: 'respuesta.pdf', download_url: '/api/hr/requests/7/documents/8' },
+    ] })));
+    const fixture = render();
+    expect(fixture.nativeElement.textContent).toContain('Adjunto de RRHH: respuesta.pdf');
+    expect(fixture.nativeElement.querySelector('.response-attachment')).toBeNull();
+  });
+
   it('muestra cada comprobante y abre o descarga el documento elegido', () => {
     const documents = [1, 2, 3].map(id => ({ id, original_name: `sustento-${id}.pdf`, download_url: `/api/hr/requests/7/documents/${id}` }));
     service.getById.mockReturnValue(of(response({ ...request, documents })));

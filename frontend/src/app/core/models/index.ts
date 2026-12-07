@@ -120,6 +120,7 @@ export interface RequestHistoryEntry {
 }
 
 export interface RequestDocument {
+  source?: 'WORKER' | 'HR';
   id: number;
   original_name: string;
   download_url: string;

@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 class RequestDocument extends Model
 {
-    protected $fillable = ['labor_request_id', 'original_name', 'stored_name', 'path', 'mime_type', 'size'];
+    protected $fillable = ['labor_request_id', 'original_name', 'stored_name', 'path', 'mime_type', 'size', 'source'];
 
     public function request()
     {

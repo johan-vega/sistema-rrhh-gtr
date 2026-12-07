@@ -119,6 +119,23 @@ Los navegadores no permiten a una página web pedir acceso global para “admini
 
 El logo temporal está en `frontend/public/assets/logo-generico-gtr.png`. Para usar el logo oficial, reemplácelo por un PNG cuadrado con el mismo nombre; `frontend/public/assets/README.md` describe la ruta.
 
+## Adjunto opcional de RRHH al responder (06/12/2026)
+
+En el detalle de una solicitud pendiente, RRHH puede elegir **un adjunto opcional** antes de aprobar o rechazar. Se admite PDF, JPG/JPEG, PNG, WEBP, HEIC o HEIF, hasta **10 MB**. El motivo del rechazo sigue siendo obligatorio; el comentario de aprobación sigue siendo opcional. El trabajador ve el archivo identificado como **Adjunto de RRHH** y puede abrirlo o descargarlo con su nombre original.
+
+Se conservan `POST /api/hr/requests/{id}/approve` y `POST /api/hr/requests/{id}/reject`. Sin archivo se envía el JSON actual con `observation`. Con archivo se envía `FormData` con `observation` y `response_document`, y los parámetros `ngsw-bypass=true&with_document=1`. Este último exige que el archivo llegue: una pérdida del multipart no debe aprobar silenciosamente sin adjunto. El servicio de RRHH copia los bytes antes de enviar; no se cambió el transporte de creación de solicitudes del trabajador.
+
+La migración `2026_12_06_000001_add_source_to_request_documents` agrega `request_documents.source`: `WORKER` por defecto para los comprobantes actuales y `HR` para el nuevo adjunto. Se reutilizan el disco privado configurado y las rutas autenticadas de descarga. El adjunto de respuesta es adicional a los tres comprobantes del trabajador. Un fallo al guardar impide responder; un rollback intenta eliminar el archivo recién subido. La eliminación definitiva de la solicitud también elimina su adjunto de RRHH.
+
+Después de publicar el backend que contiene esta migración, ejecutar manualmente en Northflank:
+
+```bash
+php artisan migrate --force
+php artisan migrate:status
+```
+
+Comprobar que la migración indicada figura como `Ran` antes de usar el nuevo adjunto. No ejecutar seeds ni reiniciar la base de datos.
+
 ## Reglas de trabajo
 
 Para el diagnóstico de errores al adjuntar documentos desde iPhone, la publicación conjunta y las pruebas de transporte, consultar [Subida de documentos desde iOS](subida-documentos-ios.md).

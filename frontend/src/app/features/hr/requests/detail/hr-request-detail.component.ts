@@ -30,6 +30,8 @@ export class HrRequestDetailComponent implements OnInit, OnDestroy {
   showDelete = signal(false);
   deleteError = signal('');
   approvalError = signal('');
+  responseFile = signal<File | null>(null);
+  responseFileError = signal('');
   observation = '';
   documentError = signal('');
   availability = signal<AreaAvailabilitySummary | null>(null);
@@ -147,7 +149,33 @@ export class HrRequestDetailComponent implements OnInit, OnDestroy {
     return new Date(d + 'T00:00:00').toLocaleDateString('es-PE', { day: '2-digit', month: 'long', year: 'numeric' });
   }
 
-  confirmApprove(): void { this.showApprove.set(true); }
+  onResponseFileChange(event: Event): void {
+    if (this.processing()) return;
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
+    const types = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
+    if (!types.includes(file.type) && !['pdf', 'jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'].includes(extension)) {
+      this.responseFileError.set('Selecciona un PDF o una imagen JPG, PNG, WEBP, HEIC o HEIF.');
+      return;
+    }
+    if (!file.size || file.size > 10 * 1024 * 1024) {
+      this.responseFileError.set(file.size ? 'El adjunto no debe superar los 10 MB.' : 'El adjunto está vacío.');
+      return;
+    }
+    this.responseFile.set(file);
+    this.responseFileError.set('');
+  }
+
+  removeResponseFile(): void {
+    if (this.processing()) return;
+    this.responseFile.set(null);
+    this.responseFileError.set('');
+  }
+
+  confirmApprove(): void { if (!this.responseFileError()) this.showApprove.set(true); }
 
   deleteRequest(): void {
     const request = this.request();
@@ -160,36 +188,52 @@ export class HrRequestDetailComponent implements OnInit, OnDestroy {
       error: err => { this.processing.set(false); this.deleteError.set(err.error?.message || 'No se pudo confirmar la eliminación de la solicitud. Actualiza la página antes de reintentar.'); },
     });
   }
-  confirmReject(): void { this.showReject.set(true); }
+  confirmReject(): void { if (!this.responseFileError()) this.showReject.set(true); }
   dismissDialogs(): void { this.showApprove.set(false); this.showReject.set(false); }
 
   doApprove(observation?: string): void {
-    if (this.processing() || !this.isActionable || (observation?.length ?? 0) > 2000) return;
+    if (this.processing() || !this.isActionable || this.responseFileError() || (observation?.length ?? 0) > 2000) return;
     this.dismissDialogs();
     this.processing.set(true);
     this.approvalError.set('');
-    this.svc.approve(this.request()!.id, observation?.trim() ?? '').subscribe({
+    const action = this.responseFile()
+      ? this.svc.approve(this.request()!.id, observation?.trim() ?? '', this.responseFile()!)
+      : this.svc.approve(this.request()!.id, observation?.trim() ?? '');
+    action.subscribe({
       next: res => {
         this.processing.set(false);
-        if (res.success) this.request.set(res.data);
+        if (res.success) { this.request.set(res.data); this.responseFile.set(null); }
         else this.approvalError.set(res.message);
       },
       error: err => {
         this.processing.set(false);
-        this.approvalError.set((Object.values(err?.error?.errors ?? {}).flat()[0] as string)
-          || err?.error?.message || 'No se pudo aprobar la solicitud. Vuelve a intentarlo.');
+        this.approvalError.set(this.responseError(err));
       },
     });
   }
 
   doReject(obs: string | undefined): void {
-    if (!obs?.trim()) return;
+    if (this.processing() || !this.isActionable || this.responseFileError() || !obs?.trim() || obs.length > 2000) return;
     this.dismissDialogs();
     this.processing.set(true);
-    this.svc.reject(this.request()!.id, { observation: obs }).subscribe({
-      next: res => { this.request.set(res.data); this.processing.set(false); },
-      error: () => this.processing.set(false),
+    this.approvalError.set('');
+    const action = this.responseFile()
+      ? this.svc.reject(this.request()!.id, { observation: obs }, this.responseFile()!)
+      : this.svc.reject(this.request()!.id, { observation: obs });
+    action.subscribe({
+      next: res => {
+        this.processing.set(false);
+        if (res.success) { this.request.set(res.data); this.responseFile.set(null); }
+        else this.approvalError.set(res.message);
+      },
+      error: err => { this.processing.set(false); this.approvalError.set(this.responseError(err)); },
     });
+  }
+
+  private responseError(error: any): string {
+    return (Object.values(error?.error?.errors ?? {}).flat()[0] as string)
+      || error?.error?.message || (error instanceof Error ? error.message : '')
+      || 'No se pudo guardar la respuesta. Verifica el estado de la solicitud antes de reintentar.';
   }
 
   get attachments(): RequestDocument[] {

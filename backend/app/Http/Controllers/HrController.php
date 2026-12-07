@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\RequestStatus;
 use App\Http\Requests\ManageResourceRequest;
+use App\Http\Requests\RespondLaborRequest;
 use App\Http\Requests\StoreWorkerRequest;
 use App\Http\Requests\UpdateWorkerRequest;
 use App\Http\Resources\AreaResource;
@@ -231,18 +232,18 @@ class HrController extends ApiController
         return $this->success(new LaborRequestResource($request->load(['category', 'worker.area', 'worker.position', 'documents', 'histories.user'])));
     }
 
-    public function approve(Request $httpRequest, LaborRequest $request)
+    public function approve(RespondLaborRequest $httpRequest, LaborRequest $request)
     {
-        $data = $httpRequest->validate(['observation' => ['nullable', 'string', 'max:2000']]);
-        $this->service->respond($request->load(['worker.user']), $httpRequest->user(), true, $data['observation'] ?? '');
+        $data = $httpRequest->validated();
+        $this->service->respond($request->load(['worker.user']), $httpRequest->user(), true, $data['observation'] ?? '', $httpRequest->file('response_document'));
 
         return $this->success(new LaborRequestResource($request->fresh()->load(['category', 'worker.area', 'worker.position', 'documents', 'histories.user'])), 'Solicitud aprobada correctamente');
     }
 
-    public function reject(Request $httpRequest, LaborRequest $request)
+    public function reject(RespondLaborRequest $httpRequest, LaborRequest $request)
     {
-        $data = $httpRequest->validate(['observation' => ['required', 'string', 'max:2000']]);
-        $this->service->respond($request->load(['worker.user']), $httpRequest->user(), false, $data['observation']);
+        $data = $httpRequest->validated();
+        $this->service->respond($request->load(['worker.user']), $httpRequest->user(), false, $data['observation'], $httpRequest->file('response_document'));
 
         return $this->success(new LaborRequestResource($request->fresh()->load(['category', 'worker.area', 'worker.position', 'documents', 'histories.user'])), 'Solicitud rechazada correctamente');
     }

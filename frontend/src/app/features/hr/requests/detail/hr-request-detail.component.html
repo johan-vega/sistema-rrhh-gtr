@@ -56,7 +56,7 @@
           <span class="val">{{ (request()!.request_date | date:'dd/MM/yyyy HH:mm':'-0500') || '—' }}</span>
         </div>
         <div class="info-item full" *ngFor="let doc of attachments">
-          <span class="label" style="overflow-wrap:anywhere">Comprobante: {{ doc.original_name }}</span>
+          <span class="label" style="overflow-wrap:anywhere">{{ doc.source === 'HR' ? 'Adjunto de RRHH' : 'Comprobante del trabajador' }}: {{ doc.original_name }}</span>
           <button type="button" (click)="openDocument(doc)" class="doc-link"><svg viewBox="0 0 24 24" fill="none"
               stroke="currentColor" stroke-width="2" width="16" height="16"
               style="vertical-align: middle; margin-right: 4px;">
@@ -144,11 +144,29 @@
       </section>
     }
 
+    @if (isActionable) {
+      <section class="response-attachment" aria-labelledby="response-attachment-title">
+        <h3 id="response-attachment-title">Adjunto de RRHH (opcional)</h3>
+        <p>El trabajador podrá ver y descargar este archivo al recibir la aprobación o el rechazo.</p>
+        <p>Un PDF o imagen JPG, PNG, WEBP, HEIC o HEIF. Máximo 10 MB.</p>
+        <input #responseInput type="file" hidden [disabled]="processing()"
+          accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
+          (change)="onResponseFileChange($event)" />
+        <button type="button" class="btn btn-secondary" [disabled]="processing()" (click)="responseInput.click()">
+          {{ responseFile() ? 'Cambiar adjunto' : 'Seleccionar adjunto' }}
+        </button>
+        @if (responseFile(); as file) { <p class="response-filename">{{ file.name }}</p> }
+        @if (responseFile() || responseFileError()) {
+          <button type="button" class="btn btn-secondary" [disabled]="processing()" (click)="removeResponseFile()">Quitar adjunto</button>
+        }
+        @if (responseFileError()) { <p role="alert" class="doc-error">{{ responseFileError() }}</p> }
+      </section>
+    }
     <div class="actions-bar" *ngIf="isActionable">
-      <button (click)="confirmApprove()" [disabled]="processing()" class="btn-approve">
+      <button (click)="confirmApprove()" [disabled]="processing() || !!responseFileError()" class="btn-approve">
         ✓ Aprobar Solicitud
       </button>
-      <button (click)="confirmReject()" [disabled]="processing()" class="btn-reject">
+      <button (click)="confirmReject()" [disabled]="processing() || !!responseFileError()" class="btn-reject">
         ✕ Rechazar Solicitud
       </button>
     </div>
@@ -166,13 +184,13 @@
   }
 
   <app-confirm-dialog *ngIf="showApprove()" title="Aprobar Solicitud"
-    message="¿Confirmas la aprobación de esta solicitud? El comentario será visible para el trabajador."
+    [message]="'¿Confirmas la aprobación de esta solicitud? El comentario será visible para el trabajador.' + (responseFile() ? ' También se enviará el adjunto: ' + responseFile()!.name : '')"
     inputLabel="Comentario de aprobación (opcional)" inputPlaceholder="Escribe un comentario (máximo 2000 caracteres)..."
     [inputRequired]="false" [inputMaxLength]="2000" confirmLabel="Aprobar" confirmClass="btn-success"
     (confirmed)="doApprove($event)" (dismissed)="dismissDialogs()"></app-confirm-dialog>
 
   <app-confirm-dialog *ngIf="showReject()" title="Rechazar Solicitud"
-    message="Ingresa el motivo del rechazo para notificar al trabajador." inputLabel="Motivo de rechazo"
+    [message]="'Ingresa el motivo del rechazo para notificar al trabajador.' + (responseFile() ? ' También se enviará el adjunto: ' + responseFile()!.name : '')" inputLabel="Motivo de rechazo" [inputMaxLength]="2000"
     inputPlaceholder="Ej: Falta documento justificatorio..." confirmLabel="Rechazar" confirmClass="btn-danger"
     (confirmed)="doReject($event)" (dismissed)="dismissDialogs()"></app-confirm-dialog>
 </div>
