@@ -13,7 +13,9 @@ use App\Notifications\LaborRequestNotification;
 use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 class LaborRequestService
 {
@@ -70,27 +72,58 @@ class LaborRequestService
         });
     }
 
-    public function respond(LaborRequest $request, User $actor, bool $approved, string $observation): void
+    public function respond(LaborRequest $request, User $actor, bool $approved, string $observation, ?UploadedFile $responseDocument = null): void
     {
         if ($request->status !== RequestStatus::PENDING) {
             throw ValidationException::withMessages(['status' => ['Solo se pueden responder solicitudes pendientes.']]);
         }
         $isAbsence = $request->category->is_absence;
-        DB::transaction(function () use ($request, $actor, $approved, $observation, $isAbsence) {
-            // El área se bloquea antes de leer ocupación y antes de aprobar.
-            if ($approved && ! $isAbsence) {
-                $this->availability->assertAvailable($request->worker, $request->start_date->toDateString(), $request->end_date->toDateString());
+        $storedPath = null;
+        try {
+            DB::transaction(function () use ($request, $actor, $approved, $observation, $isAbsence, $responseDocument, &$storedPath) {
+                // El área se bloquea antes de leer ocupación y antes de aprobar.
+                if ($approved && ! $isAbsence) {
+                    $this->availability->assertAvailable($request->worker, $request->start_date->toDateString(), $request->end_date->toDateString());
+                }
+                $request = LaborRequest::whereKey($request->id)->lockForUpdate()->firstOrFail();
+                if ($request->status !== RequestStatus::PENDING) {
+                    throw ValidationException::withMessages(['status' => ['Solo se pueden responder solicitudes pendientes.']]);
+                }
+                if ($responseDocument) {
+                    try {
+                        $storedPath = $responseDocument->store("request-documents/{$request->id}/responses", config('filesystems.default'));
+                    } catch (Throwable $storageError) {
+                        report($storageError);
+                        throw ValidationException::withMessages(['response_document' => ['No se pudo guardar el adjunto. La solicitud sigue pendiente; inténtalo nuevamente.']]);
+                    }
+                    if (! $storedPath) {
+                        throw ValidationException::withMessages(['response_document' => ['No se pudo guardar el adjunto. La solicitud sigue pendiente; inténtalo nuevamente.']]);
+                    }
+                    $request->documents()->create([
+                        'source' => 'HR', 'path' => $storedPath, 'stored_name' => basename($storedPath),
+                        'original_name' => $responseDocument->getClientOriginalName(),
+                        'mime_type' => $responseDocument->getMimeType() ?? 'application/octet-stream',
+                        'size' => $responseDocument->getSize(),
+                    ]);
+                    $this->history($request, $actor, 'DOCUMENTO_AGREGADO', 'Adjunto de RRHH: '.$responseDocument->getClientOriginalName());
+                }
+                $status = $approved ? RequestStatus::APPROVED : RequestStatus::REJECTED;
+                $request->update(['status' => $status, 'responded_at' => now(), 'hr_observation' => $observation]);
+                $action = $approved ? 'APROBADA' : 'RECHAZADA';
+                $this->history($request, $actor, $action, $observation);
+                $request->worker->user->notify(new LaborRequestNotification("SOLICITUD_{$action}", $request->id, "Su solicitud fue {$status->value}."));
+            });
+        } catch (Throwable $error) {
+            // El filesystem no participa en el rollback de la base de datos.
+            if ($storedPath) {
+                try {
+                    Storage::disk(config('filesystems.default'))->delete($storedPath);
+                } catch (Throwable $cleanupError) {
+                    report($cleanupError);
+                }
             }
-            $request = LaborRequest::whereKey($request->id)->lockForUpdate()->firstOrFail();
-            if ($request->status !== RequestStatus::PENDING) {
-                throw ValidationException::withMessages(['status' => ['Solo se pueden responder solicitudes pendientes.']]);
-            }
-            $status = $approved ? RequestStatus::APPROVED : RequestStatus::REJECTED;
-            $request->update(['status' => $status, 'responded_at' => now(), 'hr_observation' => $observation]);
-            $action = $approved ? 'APROBADA' : 'RECHAZADA';
-            $this->history($request, $actor, $action, $observation);
-            $request->worker->user->notify(new LaborRequestNotification("SOLICITUD_{$action}", $request->id, "Su solicitud fue {$status->value}."));
-        });
+            throw $error;
+        }
     }
 
     private function storeDocument(LaborRequest $request, UploadedFile $file): void

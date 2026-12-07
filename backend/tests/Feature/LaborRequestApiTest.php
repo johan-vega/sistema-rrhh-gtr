@@ -47,6 +47,137 @@ class LaborRequestApiTest extends TestCase
         return array_merge(['category_id' => $category->id, 'start_date' => today()->addDays(3)->toDateString(), 'end_date' => today()->addDays(4)->toDateString(), 'reason' => 'Motivo de prueba'], $extra);
     }
 
+    public function test_hr_response_attachment_is_private_and_available_on_approval_and_rejection(): void
+    {
+        config(['filesystems.default' => 's3']);
+        Storage::fake('s3');
+        foreach (['approve' => 'APROBADA', 'reject' => 'RECHAZADA'] as $action => $status) {
+            $owner = $this->worker("$action@test.com");
+            Sanctum::actingAs($owner);
+            $id = $this->post('/api/requests', $this->payload($this->category(), [
+                'documents' => array_map(fn ($number) => UploadedFile::fake()->create("sustento-$number.pdf", 10, 'application/pdf'), range(1, 3)),
+                'source' => 'HR',
+            ]), ['Accept' => 'application/json'])->assertCreated()->assertJsonPath('data.documents.0.source', 'WORKER')->json('data.id');
+            [$hr] = $this->roles();
+            $admin = User::factory()->create(['role_id' => $hr->id]);
+            Sanctum::actingAs($admin);
+            $data = $this->post("/api/hr/requests/$id/$action?with_document=1", [
+                'observation' => 'Detalle de la respuesta',
+                'response_document' => UploadedFile::fake()->create('Respuesta RRHH.pdf', 10, 'application/pdf'),
+            ], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('data.status', $status)
+                ->assertJsonPath('data.hr_observation', 'Detalle de la respuesta')->assertJsonCount(4, 'data.documents')->json('data');
+            $document = collect($data['documents'])->firstWhere('source', 'HR');
+            $this->assertNotNull($document);
+            $this->assertArrayNotHasKey('path', $document);
+            $this->assertStringNotContainsString('r2', $document['download_url']);
+            $this->get("/api/hr/requests/$id/documents/{$document['id']}")->assertOk()->assertDownload('Respuesta RRHH.pdf');
+            $this->post("/api/hr/requests/$id/$action?with_document=1", [
+                'observation' => 'Otro intento', 'response_document' => UploadedFile::fake()->create('duplicado.pdf', 10, 'application/pdf'),
+            ], ['Accept' => 'application/json'])->assertUnprocessable();
+            $this->assertSame(1, RequestDocument::where('labor_request_id', $id)->where('source', 'HR')->count());
+            Sanctum::actingAs($owner);
+            $this->getJson("/api/requests/$id")->assertOk()->assertJsonCount(4, 'data.documents');
+            $this->get("/api/requests/$id/documents/{$document['id']}")->assertOk()->assertDownload('Respuesta RRHH.pdf');
+            Sanctum::actingAs($this->worker("other-$action@test.com"));
+            $this->getJson("/api/requests/$id/documents/{$document['id']}")->assertForbidden();
+            $this->postJson("/api/hr/requests/$id/$action", ['observation' => 'No autorizado'])->assertForbidden();
+            Sanctum::actingAs($admin);
+            $paths = LaborRequest::findOrFail($id)->documents->pluck('path')->all();
+            $this->deleteJson("/api/hr/requests/$id")->assertOk();
+            foreach ($paths as $path) Storage::disk('s3')->assertMissing($path);
+        }
+    }
+
+    public function test_hr_response_attachment_is_optional_and_accepts_ten_mb(): void
+    {
+        config(['filesystems.default' => 's3']);
+        Storage::fake('s3');
+        $owner = $this->worker();
+        [$hr] = $this->roles();
+        $admin = User::factory()->create(['role_id' => $hr->id]);
+        foreach (['approve', 'reject'] as $action) {
+            foreach ([false, true] as $withFile) {
+                Sanctum::actingAs($owner);
+                $id = $this->postJson('/api/requests', $this->payload($this->category()))->assertCreated()->json('data.id');
+                Sanctum::actingAs($admin);
+                if ($withFile) {
+                    $this->post("/api/hr/requests/$id/$action?with_document=1", [
+                        'observation' => 'Respuesta', 'response_document' => UploadedFile::fake()->create('respuesta.pdf', 10240, 'application/pdf'),
+                    ], ['Accept' => 'application/json'])->assertOk()->assertJsonCount(1, 'data.documents')->assertJsonPath('data.documents.0.source', 'HR');
+                } else {
+                    $this->postJson("/api/hr/requests/$id/$action", ['observation' => 'Respuesta'])->assertOk()->assertJsonCount(0, 'data.documents');
+                }
+            }
+        }
+    }
+
+    public function test_invalid_or_missing_hr_attachment_does_not_change_request_status(): void
+    {
+        config(['filesystems.default' => 's3']);
+        Storage::fake('s3');
+        Sanctum::actingAs($this->worker());
+        $id = $this->postJson('/api/requests', $this->payload($this->category()))->assertCreated()->json('data.id');
+        [$hr] = $this->roles();
+        Sanctum::actingAs(User::factory()->create(['role_id' => $hr->id]));
+        foreach (['approve', 'reject'] as $action) {
+            foreach ([null, UploadedFile::fake()->create('grande.pdf', 10241, 'application/pdf'),
+                UploadedFile::fake()->createWithContent('script.exe', '<?php echo "no";'),
+                [UploadedFile::fake()->create('uno.pdf', 10, 'application/pdf')]] as $file) {
+                $this->post("/api/hr/requests/$id/$action?with_document=1", [
+                    'observation' => 'Respuesta de prueba', 'response_document' => $file,
+                ], ['Accept' => 'application/json'])->assertUnprocessable()->assertJsonValidationErrors('response_document');
+            }
+        }
+        $this->post("/api/hr/requests/$id/reject?with_document=1", [
+            'response_document' => UploadedFile::fake()->create('respuesta.pdf', 10, 'application/pdf'),
+        ], ['Accept' => 'application/json'])->assertUnprocessable()->assertJsonValidationErrors('observation');
+        $this->post("/api/hr/requests/$id/approve?with_document=1", [], ['Content-Type' => 'multipart/form-data; boundary=test', 'Accept' => 'application/json'])->assertStatus(400);
+        $this->assertDatabaseHas('labor_requests', ['id' => $id, 'status' => 'PENDIENTE']);
+        $this->assertDatabaseCount('request_documents', 0);
+        $this->assertCount(0, Storage::disk('s3')->allFiles());
+    }
+
+    public function test_hr_storage_failure_leaves_request_pending(): void
+    {
+        config(['filesystems.default' => 's3']);
+        Sanctum::actingAs($this->worker());
+        $id = $this->postJson('/api/requests', $this->payload($this->category()))->assertCreated()->json('data.id');
+        [$hr] = $this->roles();
+        Sanctum::actingAs(User::factory()->create(['role_id' => $hr->id]));
+        $disk = \Mockery::mock(\Illuminate\Filesystem\FilesystemAdapter::class);
+        $disk->shouldReceive('putFileAs')->once()->andReturn(false);
+        Storage::shouldReceive('disk')->with('s3')->once()->andReturn($disk);
+        $this->post("/api/hr/requests/$id/approve?with_document=1", [
+            'response_document' => UploadedFile::fake()->create('respuesta.pdf', 10, 'application/pdf'),
+        ], ['Accept' => 'application/json'])->assertUnprocessable()->assertJsonValidationErrors('response_document');
+        $this->assertDatabaseHas('labor_requests', ['id' => $id, 'status' => 'PENDIENTE']);
+        $this->assertDatabaseCount('request_documents', 0);
+    }
+
+    public function test_hr_attachment_is_removed_if_transaction_fails_after_storage(): void
+    {
+        config(['filesystems.default' => 's3']);
+        Storage::fake('s3');
+        Sanctum::actingAs($this->worker());
+        $id = $this->postJson('/api/requests', $this->payload($this->category()))->assertCreated()->json('data.id');
+        [$hr] = $this->roles();
+        $admin = User::factory()->create(['role_id' => $hr->id]);
+        $dispatcher = RequestDocument::getEventDispatcher();
+        RequestDocument::setEventDispatcher(clone $dispatcher);
+        RequestDocument::created(fn () => throw new \RuntimeException('Simular fallo después de guardar'));
+        try {
+            app(\App\Services\LaborRequestService::class)->respond(LaborRequest::findOrFail($id), $admin, true, '', UploadedFile::fake()->create('respuesta.pdf', 10, 'application/pdf'));
+            $this->fail('Debió fallar la transacción');
+        } catch (\RuntimeException $error) {
+            $this->assertSame('Simular fallo después de guardar', $error->getMessage());
+        } finally {
+            RequestDocument::setEventDispatcher($dispatcher);
+        }
+        $this->assertDatabaseHas('labor_requests', ['id' => $id, 'status' => 'PENDIENTE']);
+        $this->assertDatabaseCount('request_documents', 0);
+        $this->assertCount(0, Storage::disk('s3')->allFiles());
+    }
+
     public function test_three_documents_preserve_names_and_private_access_for_worker_and_hr(): void
     {
         config(['filesystems.default' => 's3']);

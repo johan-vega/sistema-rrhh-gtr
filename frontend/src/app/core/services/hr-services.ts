@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Observable, map, of, throwError } from 'rxjs';
+import { Observable, defer, map, of, switchMap, throwError } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import {
   RequestCategory, ApiResponse, HrDashboardStats, AreaAvailabilitySummary,
@@ -97,23 +97,55 @@ export class HrRequestService {
     return this.http.delete<ApiResponse<null>>(`${this.apiUrl}/${id}`);
   }
 
-  approve(id: number, observation = ''): Observable<ApiResponse<LeaveRequest>> {
+  approve(id: number, observation = '', document?: File): Observable<ApiResponse<LeaveRequest>> {
     if (environment.useMocks) {
       const req = MOCK_HR_REQUESTS.find(r => r.id === id) ?? MOCK_HR_REQUESTS[0];
       req.status = 'APPROVED'; req.response_date = new Date().toISOString().split('T')[0];
       req.rrhh_observation = observation;
       return of({ success: true, message: 'Solicitud aprobada correctamente', data: req });
     }
-    return this.http.post<ApiResponse<any>>(`${this.apiUrl}/${id}/approve`, { observation }).pipe(map(res => mapResponse(res, mapRequest)));
+    return this.sendResponse(id, 'approve', observation, document);
   }
 
-  reject(id: number, payload: RejectRequestPayload): Observable<ApiResponse<LeaveRequest>> {
+  reject(id: number, payload: RejectRequestPayload, document?: File): Observable<ApiResponse<LeaveRequest>> {
     if (environment.useMocks) {
       const req = MOCK_HR_REQUESTS.find(r => r.id === id) ?? MOCK_HR_REQUESTS[0];
       req.status = 'REJECTED'; req.rrhh_observation = payload.observation;
       return of({ success: true, message: 'Solicitud rechazada', data: req });
     }
-    return this.http.post<ApiResponse<any>>(`${this.apiUrl}/${id}/reject`, payload).pipe(map(res => mapResponse(res, mapRequest)));
+    return this.sendResponse(id, 'reject', payload.observation, document);
+  }
+
+  private sendResponse(id: number, action: 'approve' | 'reject', observation: string, document?: File): Observable<ApiResponse<LeaveRequest>> {
+    const url = `${this.apiUrl}/${id}/${action}`;
+    if (!document) return this.http.post<ApiResponse<any>>(url, { observation }).pipe(map(res => mapResponse(res, mapRequest)));
+    return defer(() => this.responseForm(observation, document)).pipe(
+      switchMap(form => this.http.post<ApiResponse<any>>(url, form, {
+        params: { 'ngsw-bypass': 'true', with_document: '1' },
+      })),
+      map(res => mapResponse(res, mapRequest)),
+    );
+  }
+
+  private async responseForm(observation: string, document: File): Promise<FormData> {
+    if (!document.size) throw new Error('El adjunto está vacío. Selecciona otro archivo.');
+    if (document.size > 10 * 1024 * 1024) throw new Error('El adjunto no debe superar los 10 MB.');
+    // Copia en memoria para conservar la compatibilidad con archivos de móviles.
+    const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      const fail = () => reject(new Error('No se pudo leer el adjunto. Vuelve a seleccionarlo antes de responder.'));
+      reader.onerror = fail;
+      reader.onabort = fail;
+      reader.onload = () => {
+        if (reader.result instanceof ArrayBuffer && reader.result.byteLength === document.size) resolve(reader.result);
+        else fail();
+      };
+      try { reader.readAsArrayBuffer(document); } catch { fail(); }
+    });
+    const form = new FormData();
+    form.append('observation', observation);
+    form.append('response_document', new Blob([bytes], { type: document.type }), document.name);
+    return form;
   }
 
   cancel(id: number): Observable<ApiResponse<LeaveRequest>> {

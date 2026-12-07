@@ -90,7 +90,7 @@ export function mapRequest(request: any): LeaveRequest {
     response_date: request.responded_at ?? request.response_date ?? undefined,
     document_url: request.documents?.[0]?.download_url,
     documents: request.documents?.map((doc: any) => ({
-      id: doc.id, original_name: doc.original_name, download_url: doc.download_url,
+      id: doc.id, source: doc.source ?? 'WORKER', original_name: doc.original_name, download_url: doc.download_url,
       mime_type: doc.mime_type, size: doc.size,
     })) ?? [],
     document_name: request.documents?.[0]?.original_name,
